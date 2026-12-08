@@ -60,14 +60,20 @@ H5P.RequestQueue=((n,t)=>{function e(e){t.call(this),this.processingQueue=!1,thi
 	
 	
 <!-- 1. LÉPÉS: A TE FIREBASE KÖNYVTÁRAID -->
+
 <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
-    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
+<script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
 
 <script>
-  // 2. LÉPÉS: A TE FIREBASE KONFIGURÁCIÓD
+  // 1. LÉPÉS: EZT A HÁROM SORT ÍRD ÁT MINDEN H5P FELADATNÁL!
+  const FELADAT_ID = "h5p_legnyomas";
+  const FELADAT_NEVE = "Légnyomás";
+  const TOTAL_FELADATOK_SZAMA = 17; // Írd át annyira, ahány alfeladat van a Column-ban!
+
+  // 2. LÉPÉS: FIREBASE KONFIGURÁCIÓ
   const firebaseConfig = {
     apiKey: "AIzaSyC4ypKsFziwbyOQ87Sb-1PrrIZcvLf1_xQ",
-    authDomain: "://firebaseapp.com", // Itt pótoltam a projekt nevedet a biztonság kedvéért
+    authDomain: "https://firebaseapp.com",
     databaseURL: "https://fizikadomino-default-rtdb.europe-west1.firebasedatabase.app",
     projectId: "fizikadomino",
     storageBucket: "fizikadomino.firebasestorage.app",
@@ -76,53 +82,183 @@ H5P.RequestQueue=((n,t)=>{function e(e){t.call(this),this.processingQueue=!1,thi
     measurementId: "G-6PNNLQV1GH"
   };
 
-  // Firebase inicializálása
   firebase.initializeApp(firebaseConfig);
   const adatbazis = firebase.database();
-  const FELADAT_ID = "h5p_legnyomas"; 
-  
-  const TOTAL_FELADATOK_SZAMA = 17; // Írd át annyira, ahány alfeladat van a Column-ban!
-  
 
-
-let diakNeve = "";
+  const NAPI_MAX_FELADAT = 2;
+  let diakNeve = "";
+  let gepAzonosito = "";
   let marMentve = false;
-  let reszEredmenyek = {}; 
+  let napiKorlatZarolva = false;
+  let reszEredmenyek = {};
+
+  function getNapiKorlatMappaNev() {
+    const ma = new Date();
+    const ev = ma.getFullYear();
+    const ho = String(ma.getMonth() + 1).padStart(2, "0");
+    const nap = String(ma.getDate()).padStart(2, "0");
+    return "Napi korlát " + ev + "-" + ho + "-" + nap;
+  }
+
+  function takaritsRegiNapiKorlatMappakat() {
+    const maiMappa = getNapiKorlatMappaNev();
+    adatbazis.ref().once("value")
+      .then(function(snapshot) {
+        if (!snapshot.exists()) return;
+        snapshot.forEach(function(child) {
+          const kulcs = child.key || "";
+          if (kulcs.indexOf("Napi korlát ") === 0 && kulcs !== maiMappa) {
+            adatbazis.ref(kulcs).remove().catch(function(e) {
+              console.warn("Régi napi korlát mappa törlése sikertelen:", kulcs, e);
+            });
+          }
+        });
+      })
+      .catch(function(err) {
+        console.warn("Takarítási ellenőrzés hiba:", err);
+      });
+  }
+
+  function szamolNapiBeadasokat(snapshot, nev, gepId) {
+    let darab = 0;
+    if (!snapshot.exists()) return darab;
+    const tisztaNev = nev.trim().toLowerCase();
+    snapshot.forEach(function(child) {
+      const adat = child.val() || {};
+      const bejegyzesNev = String(adat.nev || "").trim().toLowerCase();
+      const bejegyzesGep = String(adat.gep_id || "");
+      if ((tisztaNev && bejegyzesNev === tisztaNev) || (gepId && bejegyzesGep === gepId)) {
+        darab++;
+      }
+    });
+    return darab;
+  }
+
+  function generalGepAzonosito() {
+    let tarolt = "";
+    try { tarolt = localStorage.getItem("fizika_gep_id") || ""; } catch (e) {}
+
+    const nyersAdatok = [
+      navigator.userAgent,
+      navigator.language,
+      screen.width + "x" + screen.height + "x" + screen.colorDepth,
+      new Date().getTimezoneOffset(),
+      navigator.hardwareConcurrency || "",
+      navigator.platform || ""
+    ].join("|");
+
+    let hash = 0;
+    for (let i = 0; i < nyersAdatok.length; i++) {
+      hash = ((hash << 5) - hash) + nyersAdatok.charCodeAt(i);
+      hash |= 0;
+    }
+    const hardverId = "HW" + Math.abs(hash).toString(36).toUpperCase();
+
+    if (!tarolt) {
+      tarolt = hardverId;
+      try { localStorage.setItem("fizika_gep_id", tarolt); } catch (e) {}
+    }
+    return hardverId;
+  }
+
+  function ervenyesMagyarNev(nev) {
+    const tiszta = nev.trim().replace(/\s+/g, " ");
+    const tiltott = ["teszt", "valaki", "senki", "nev", "név", "nevtelen", "névtelen", "proba", "próba", "asd", "qwe", "xyz", "aaa", "bbb", "diak", "diák", "tanulo", "tanuló"];
+    const szavak = tiszta.split(" ");
+    if (szavak.length < 2) return false;
+
+    const nevMinta = /^[A-ZÁÉÍÓÖŐÚÜŰ][a-záéíóöőúüű-]{2,}$/;
+    for (let i = 0; i < szavak.length; i++) {
+      const szo = szavak[i];
+      if (!nevMinta.test(szo)) return false;
+      if (tiltott.indexOf(szo.toLowerCase()) !== -1) return false;
+      if (/(.)\1\1/i.test(szo)) return false;
+    }
+    return true;
+  }
+
+  function zarolNapiKorlatMiatt(napiDarab) {
+    napiKorlatZarolva = true;
+    marMentve = true;
+    document.body.innerHTML =
+      '<div style="max-width:600px;margin:50px auto;padding:30px;border:2px solid #cc0000;background:#fef2f2;border-radius:10px;text-align:center;font-family:Arial,sans-serif;">' +
+      '<h2 style="color:#cc0000;margin-top:0;">⛔ Napi korlát elérve!</h2>' +
+      '<p style="font-size:16px;color:#1e293b;">Ma már beküldtél <strong>' + napiDarab + ' feladatlapot</strong> (a napi maximum ' + NAPI_MAX_FELADAT + ' db).</p>' +
+      '<p style="font-size:15px;color:#334155;">A megoldások megtekintése és a további gyakorlás mára le van tiltva. Kérlek, folytasd holnap!</p>' +
+      '</div>';
+  }
 
   window.addEventListener("load", function() {
-    kerjNevet();
-    setInterval(kezelGombokat, 500);
+    gepAzonosito = generalGepAzonosito();
+    takaritsRegiNapiKorlatMappakat();
+    const napiMappa = getNapiKorlatMappaNev();
+
+    adatbazis.ref(napiMappa).once("value")
+      .then(function(snapshot) {
+        const napiDarab = szamolNapiBeadasokat(snapshot, "", gepAzonosito);
+        if (napiDarab >= NAPI_MAX_FELADAT) {
+          zarolNapiKorlatMiatt(napiDarab);
+          return;
+        }
+        kerjNevet();
+        setInterval(kezelGombokat, 500);
+      })
+      .catch(function(err) {
+        console.error("Firebase ellenőrzési hiba:", err);
+        kerjNevet();
+        setInterval(kezelGombokat, 500);
+      });
   });
 
   function kerjNevet() {
-    let beirtNev = prompt("Kérlek, add meg a teljes nevedet a feladat megkezdéséhez:");
-    
-    if (!beirtNev || beirtNev.trim() === "") {
-      kerjNevet(); 
+    let helyiZart = false;
+    try {
+      if (localStorage.getItem("bekuldve_" + FELADAT_ID) === "1") helyiZart = true;
+    } catch (e) {}
+
+    let beirtNev = prompt("Kérlek, add meg a teljes nevedet (Vezetéknév Keresztnév, nagy kezdőbetűkkel):");
+    if (beirtNev === null || !ervenyesMagyarNev(beirtNev)) {
+      alert("Hibás névformátum!\n\nKérlek, a valódi teljes nevedet add meg (legalább két szó, nagy kezdőbetűvel, pl. Kiss János). Üres mező, becenevek és rövidítések nem elfogadottak!");
+      kerjNevet();
       return;
     }
-    diakNeve = beirtNev.trim();
 
-    // Háttér-kulcs az ellenőrzéshez (A rendes névhez nem nyúlunk!)
-    const ellenorzoKulcs = diakNeve + "_" + FELADAT_ID;
+    diakNeve = beirtNev.trim().replace(/\s+/g, " ");
 
-    // Csak azt nézzük, hogy EZT a feladatot beadta-e már EZ a név
-    adatbazis.ref('Szorgalmi').orderByChild('nev_feladat').equalTo(ellenorzoKulcs).once('value')
-      .then(snapshot => {
-        if (snapshot.exists()) {
-          alert("Figyelem! Ezt a konkrét feladatsort ezzel a névvel (" + diakNeve + ") már egyszer beküldted! Gyakorolni szabad, de új pontszámot nem rögzítek.");
-          marMentve = true; 
-        } else {
-          megjelenitSzabalyzatot();
+    const ellenorzoKulcs = (diakNeve + "_" + FELADAT_ID).toLowerCase();
+    const gepKulcs = (gepAzonosito + "_" + FELADAT_ID).toLowerCase();
+    const napiMappa = getNapiKorlatMappaNev();
+
+    Promise.all([
+      adatbazis.ref("Szorgalmi").orderByChild("nev_feladat").equalTo(ellenorzoKulcs).once("value"),
+      adatbazis.ref("Szorgalmi").orderByChild("gep_feladat").equalTo(gepKulcs).once("value"),
+      adatbazis.ref(napiMappa).once("value")
+    ])
+      .then(function(eredmenyek) {
+        const napiDarab = szamolNapiBeadasokat(eredmenyek[2], diakNeve, gepAzonosito);
+
+        if (napiDarab >= NAPI_MAX_FELADAT) {
+          zarolNapiKorlatMiatt(napiDarab);
+          return;
         }
+
+        if (helyiZart || eredmenyek[0].exists() || eredmenyek[1].exists()) {
+          alert("Figyelem! Ezt a konkrét feladatsort ezzel a névvel vagy erről a laptopról már korábban beküldték! Gyakorolni szabad, de új pontszámot nem rögzítek.");
+          marMentve = true;
+          try { localStorage.setItem("bekuldve_" + FELADAT_ID, "1"); } catch (e) {}
+        } else {
+          marMentve = false;
+        }
+        megjelenitSzabalyzatot();
       })
-      .catch(error => {
+      .catch(function(error) {
         console.error("Firebase hiba, biztonsági okokból beengedjük:", error);
         megjelenitSzabalyzatot();
       });
   }
 
   function megjelenitSzabalyzatot() {
+    if (napiKorlatZarolva) return;
     const modalHTML = `
       <div id="szabalyzat-modal-overlay" style="
         position: fixed; top: 0; left: 0; width: 100%; height: 100%;
@@ -144,6 +280,7 @@ let diakNeve = "";
           <ul style="margin: 15px 0; padding-left: 20px; color: #444; font-size: 14px; line-height: 1.6;">
             <li style="margin-bottom: 8px;">Ha rákattintasz egy válaszra, akkor azon már nem fogsz tudni változtatni</li>
             <li style="margin-bottom: 8px;">A pontjaidat a rendszer automatikusan küldi a tanári naplóba, amint az összes feladatot leellenőrizted.</li>
+            <li style="margin-bottom: 8px;">Egy napon legfeljebb <strong>${NAPI_MAX_FELADAT} feladatlapot</strong> lehet beküldeni!</li>
           </ul>
           <div style="text-align: center; margin-top: 25px;">
             <button onclick="document.getElementById('szabalyzat-modal-overlay').remove();" style="
@@ -162,37 +299,38 @@ let diakNeve = "";
   }
 
   function kezelGombokat() {
+    if (napiKorlatZarolva) return;
     const gombok = document.querySelectorAll('.h5p-question-check-answer, .h5p-question-try-again, .h5p-question-show-solution, button');
     const igazHamisSzovegek = document.querySelectorAll('.h5p-true-false-answer, .h5p-true-false-answer-span');
 
-    igazHamisSzovegek.forEach(elem => {
+    igazHamisSzovegek.forEach(function(elem) {
       let szoveg = elem.textContent.trim().toLowerCase();
-      if(szoveg === 'true') elem.textContent = 'Igaz';
-      if(szoveg === 'false') elem.textContent = 'Hamis';
+      if (szoveg === 'true') elem.textContent = 'Igaz';
+      if (szoveg === 'false') elem.textContent = 'Hamis';
     });
 
-    gombok.forEach(gomb => {
+    gombok.forEach(function(gomb) {
       let szoveg = gomb.textContent.trim().toLowerCase();
-      if(szoveg === 'check') gomb.textContent = 'Ellenőrzés';
-      
-      if(szoveg === 'retry' || szoveg === 'show solution' || szoveg === 'újra' || szoveg === 'megoldás mutatása') {
+      if (szoveg === 'check') gomb.textContent = 'Ellenőrzés';
+
+      if (szoveg === 'retry' || szoveg === 'show solution' || szoveg === 'újra' || szoveg === 'megoldás mutatása') {
         if (!marMentve) {
-          gomb.style.display = 'none'; 
+          gomb.style.display = 'none';
         } else {
-          gomb.style.display = 'inline-block'; 
-          if(szoveg === 'retry') gomb.textContent = 'Újra';
-          if(szoveg === 'show solution') gomb.textContent = 'Megoldás mutatása';
+          gomb.style.display = 'inline-block';
+          if (szoveg === 'retry') gomb.textContent = 'Újra';
+          if (szoveg === 'show solution') gomb.textContent = 'Megoldás mutatása';
         }
       }
     });
   }
 
   if (window.H5P && window.H5P.externalDispatcher) {
-    window.H5P.externalDispatcher.on('xAPI', function (event) {
+    window.H5P.externalDispatcher.on('xAPI', function(event) {
       const verb = event.getVerb();
       if (verb === 'answered' || verb === 'completed') {
-        
-        if (marMentve) return;
+
+        if (marMentve || napiKorlatZarolva) return;
 
         let elert = undefined;
         let max = undefined;
@@ -201,7 +339,7 @@ let diakNeve = "";
         try {
           const scoreData = event.getScore();
           if (scoreData) { elert = scoreData.raw; max = scoreData.max; }
-        } catch(e) {}
+        } catch (e) {}
 
         if (elert === undefined && event.data && event.data.statement && event.data.statement.result && event.data.statement.result.score) {
           elert = event.data.statement.result.score.raw;
@@ -216,6 +354,11 @@ let diakNeve = "";
           let leellenorzottFeladatok = Object.keys(reszEredmenyek).length;
 
           if (leellenorzottFeladatok >= TOTAL_FELADATOK_SZAMA) {
+            if (!diakNeve || !ervenyesMagyarNev(diakNeve)) {
+              kerjNevet();
+              if (!diakNeve || !ervenyesMagyarNev(diakNeve)) return;
+            }
+
             let vegsoElertPont = 0;
             let vegsoMaxPont = 0;
             for (let id in reszEredmenyek) {
@@ -224,23 +367,47 @@ let diakNeve = "";
             }
 
             marMentve = true;
+            const napiMappa = getNapiKorlatMappaNev();
+            const idobelyegMost = new Date().toLocaleString("hu-HU");
 
-            // A VÉGLEGES ADATCSOMAG: A 'nev' teljesen tiszta marad!
-            const vegsoEredmeny = {
-              name: diakNeve,                        // <--- TISZTA NÉV 
-              feladat_id: FELADAT_ID,
-              nev_feladat: diakNeve + "_" + FELADAT_ID, // <--- Csak a háttérszűréshez!
-              score: vegsoElertPont, 
-              feladat: "Légnyomás",
-              idobelyeg: new Date().toLocaleString("hu-HU")
-            };
+            adatbazis.ref(napiMappa).once("value")
+              .then(function(snapshot) {
+                const napiDarab = szamolNapiBeadasokat(snapshot, diakNeve, gepAzonosito);
+                if (napiDarab >= NAPI_MAX_FELADAT) {
+                  zarolNapiKorlatMiatt(napiDarab);
+                  return null;
+                }
 
-            adatbazis.ref('Szorgalmi').push(vegsoEredmeny)
-              .then(() => {
-                console.log("Sikeres mentés a Firebase-be!");
-                alert("Köszönöm! A teljes feladatsort befejezted. A végső elért pontszámodat (" + vegsoElertPont + ") sikeresen rögzítettem a naplóba.\\n\\nMostantól átnézheted a hibáidat a feladatok alatt!");
+                const vegsoEredmeny = {
+                  name: diakNeve,
+                  feladat_id: FELADAT_ID,
+                  nev_feladat: (diakNeve + "_" + FELADAT_ID).toLowerCase(),
+                  gep_id: gepAzonosito,
+                  gep_feladat: (gepAzonosito + "_" + FELADAT_ID).toLowerCase(),
+                  score: vegsoElertPont,
+                  max_score: vegsoMaxPont,
+                  feladat: FELADAT_NEVE,
+                  idobelyeg: idobelyegMost
+                };
+
+                const napiBejegyzes = {
+                  nev: diakNeve,
+                  gep_id: gepAzonosito,
+                  feladat_id: FELADAT_ID,
+                  idobelyeg: idobelyegMost
+                };
+
+                try { localStorage.setItem("bekuldve_" + FELADAT_ID, "1"); } catch (e) {}
+
+                return Promise.all([
+                  adatbazis.ref("Szorgalmi").push(vegsoEredmeny),
+                  adatbazis.ref(napiMappa).push(napiBejegyzes)
+                ]).then(function() {
+                  console.log("Sikeres mentés a Firebase-be!");
+                  alert("Köszönöm! A teljes feladatsort befejezted. A végső elért pontszámodat (" + vegsoElertPont + " / " + vegsoMaxPont + ") sikeresen rögzítettem a naplóba.\n\nMostantól átnézheted a hibáidat a feladatok alatt!");
+                });
               })
-              .catch((error) => {
+              .catch(function(error) {
                 console.error("Firebase küldési hiba:", error);
                 marMentve = false;
               });
@@ -250,8 +417,6 @@ let diakNeve = "";
     });
   }
 </script>
-	
-	
 	
 	
 	
